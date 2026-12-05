@@ -1,0 +1,141 @@
+# Custom build of this fork: upstream (yuliskov/SmartTube) + this fork's commits.
+# Daily: merges the latest upstream master, builds a signed APK and publishes a release
+# that the app's built-in updater picks up (common/src/stfdroid/res/values/update_urls.xml).
+# Nothing is built when neither upstream nor the fork changed since the last release.
+name: Custom build
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  push:
+    branches: [ "master" ]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build even if nothing changed'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-build
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+
+      - name: Merge latest upstream
+        id: merge
+        run: |
+          git config user.name "custom-build"
+          git config user.email "custom-build@users.noreply.github.com"
+          git remote add upstream https://github.com/yuliskov/SmartTube.git
+          git fetch --quiet upstream master
+          if ! git merge --no-edit upstream/master; then
+            echo "::error::Upstream changes conflict with this fork. Locally: git fetch upstream && git merge upstream/master, resolve, push."
+            exit 1
+          fi
+          git submodule update --init --recursive
+          # Tree hash covers the merged sources and the submodule pins
+          echo "key=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+          echo "upstream=$(git rev-parse --short upstream/master)" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if already built
+        id: check
+        run: |
+          last=$(gh release view --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -o 'build-key: [0-9a-f]*' | cut -d' ' -f2 || true)
+          if [ "$last" = "${{ steps.merge.outputs.key }}" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "Nothing changed since the last release"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set version
+        if: steps.check.outputs.skip != 'true'
+        id: version
+        run: |
+          base_code=$(grep -m1 -o 'versionCode [0-9]*' smarttubetv/build.gradle | grep -o '[0-9]*')
+          base_name=$(grep -m1 'versionName' smarttubetv/build.gradle | awk -F'"' '{print $2}')
+          # shortcut: wraps after 1000 runs without an upstream versionCode bump; switch to a stored counter if that ever happens
+          code=$((base_code * 1000 + GITHUB_RUN_NUMBER % 1000))
+          name="$base_name.$GITHUB_RUN_NUMBER"
+          sed -i "0,/versionCode [0-9]*/s//versionCode $code/" smarttubetv/build.gradle
+          sed -i "0,/versionName \"[^\"]*\"/s//versionName \"$name\"/" smarttubetv/build.gradle
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Configure signing
+        if: steps.check.outputs.skip != 'true'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          # Updates install only over a build signed with the same key
+          [ -n "$SIGNING_KEY" ] || { echo "::error::SIGNING_KEY secret is missing"; exit 1; }
+          echo "$SIGNING_KEY" | base64 --decode > "$RUNNER_TEMP/key.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/key.jks"
+            echo "storePassword=$KEY_STORE_PASSWORD"
+            echo "keyAlias=$ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: Build
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleStfdroidRelease --no-daemon
+
+      - name: Publish release
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          name="${{ steps.version.outputs.name }}"
+          code="${{ steps.version.outputs.code }}"
+          tag="v$name"
+          mkdir out
+          for f in smarttubetv/build/outputs/apk/stfdroid/release/*.apk; do
+            arch=$(basename "$f" .apk | sed 's/.*_//')
+            cp "$f" "out/SmartTube_${name}_${arch}.apk"
+          done
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
+          NAME="$name" CODE="$code" URL="$url" UPSTREAM="${{ steps.merge.outputs.upstream }}" FORK="$(git log -1 --format=%s origin/master)" python3 - <<'EOF'
+          import json, os
+          url = os.environ["URL"]; name = os.environ["NAME"]
+          apk = lambda arch: [f"{url}/SmartTube_{name}_{arch}.apk"]
+          manifest = {
+              "package": {
+                  "downloadUrlList": apk("armeabi-v7a"),
+                  "downloadUrlList_arm64-v8a": apk("arm64-v8a"),
+                  "downloadUrlList_x86": apk("x86"),
+              },
+              name: {
+                  "versionCode": int(os.environ["CODE"]),
+                  "changelog": [f"Upstream yuliskov/SmartTube@{os.environ['UPSTREAM']}", f"Fork: {os.environ['FORK']}"],
+              },
+          }
+          json.dump(manifest, open("out/smarttube.json", "w"), indent=2)
+          EOF
+          gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --latest \
+            --title "SmartTube $name" \
+            --notes "Upstream yuliskov/SmartTube@${{ steps.merge.outputs.upstream }} + this fork.
+
+          build-key: ${{ steps.merge.outputs.key }}"

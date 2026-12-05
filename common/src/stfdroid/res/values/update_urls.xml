@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Custom builds: updates come from the fork's releases (see .github/workflows/custom-build.yml) -->
+    <string-array name="update_urls">
+        <item>https://github.com/EdemBey/SmartTube/releases/latest/download/smarttube.json</item>
+    </string-array>
+</resources>
