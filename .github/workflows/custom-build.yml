@@ -117,25 +117,16 @@ jobs:
             cp "$f" "out/SmartTube_${name}_${arch}.apk"
           done
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
-          NAME="$name" CODE="$code" URL="$url" UPSTREAM="${{ steps.merge.outputs.upstream }}" FORK="$(git log -1 --format=%s origin/master)" python3 - <<'EOF'
-          import json, os
-          url = os.environ["URL"]; name = os.environ["NAME"]
-          apk = lambda arch: [f"{url}/SmartTube_{name}_{arch}.apk"]
-          manifest = {
-              "package": {
-                  "downloadUrlList": apk("armeabi-v7a"),
-                  "downloadUrlList_arm64-v8a": apk("arm64-v8a"),
-                  "downloadUrlList_x86": apk("x86"),
-              },
-              name: {
-                  "versionCode": int(os.environ["CODE"]),
-                  "changelog": [f"Upstream yuliskov/SmartTube@{os.environ['UPSTREAM']}", f"Fork: {os.environ['FORK']}"],
-              },
-          }
-          json.dump(manifest, open("out/smarttube.json", "w"), indent=2)
-          EOF
+          # Changelog = what changed since the previous release (its tag and the upstream commit in its notes)
+          prev_tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)
+          prev_up=$(gh release view --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -o 'yuliskov/SmartTube@[0-9a-f]*' | cut -d@ -f2 || true)
+          [ -n "$prev_tag" ] && gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" -p smarttube.json -O "$RUNNER_TEMP/prev.json" || true
+          python3 .github/scripts/release_manifest.py "$name" "$code" "$url" "$prev_tag" "$prev_up" "$RUNNER_TEMP/prev.json" out
+          mv out/notes.md "$RUNNER_TEMP/notes.md"
           gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --latest \
             --title "SmartTube $name" \
-            --notes "Upstream yuliskov/SmartTube@${{ steps.merge.outputs.upstream }} + this fork.
+            --notes "$(cat "$RUNNER_TEMP/notes.md")
+
+          Upstream yuliskov/SmartTube@${{ steps.merge.outputs.upstream }} + this fork.
 
           build-key: ${{ steps.merge.outputs.key }}"
