@@ -59,6 +59,15 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # The submodule pin follows upstream, so this fork's changes to it are kept as patches
+      - name: Patch MediaServiceCore
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          if ! git -C MediaServiceCore apply --3way "$GITHUB_WORKSPACE"/patches/MediaServiceCore/*.patch; then
+            echo "::error::patches/MediaServiceCore doesn't apply to the upstream MediaServiceCore. Rebase the patch and push."
+            exit 1
+          fi
+
       - name: Set version
         if: steps.check.outputs.skip != 'true'
         id: version

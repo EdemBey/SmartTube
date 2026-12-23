@@ -58,6 +58,7 @@ public class RemoteControlSettingsPresenter extends BasePresenter<Void> {
 
         appendDeviceLinkSwitch(settingsPresenter);
         appendDialSwitch(settingsPresenter);
+        appendMusicCoverSwitch(settingsPresenter);
         appendAddDeviceButton(settingsPresenter);
         appendRemoveAllDevicesButton(settingsPresenter);
         appendMiscCategory(settingsPresenter);
@@ -86,6 +87,8 @@ public class RemoteControlSettingsPresenter extends BasePresenter<Void> {
         settingsPresenter.appendSingleSwitch(UiOptionItem.from(getContext().getString(R.string.remote_control_dial), optionItem -> {
             mRemoteControlData.enableDial(optionItem.isSelected());
             Utils.updateRemoteControlService(getContext());
+            // The call above does nothing when the service is already running
+            com.liskovsoft.smartyoutubetv2.common.misc.RemoteControlService.updateDialServer(getContext());
 
             // Opening the player on cast from the background needs the overlay permission on Android 10 and above
             if (optionItem.isSelected() && !PermissionHelpers.hasOverlayPermissions(getContext())) {
@@ -95,6 +98,12 @@ public class RemoteControlSettingsPresenter extends BasePresenter<Void> {
                 );
             }
         }, mRemoteControlData.isDialEnabled()));
+    }
+
+    private void appendMusicCoverSwitch(AppDialogPresenter settingsPresenter) {
+        settingsPresenter.appendSingleSwitch(UiOptionItem.from(getContext().getString(R.string.remote_control_music_cover),
+                optionItem -> mRemoteControlData.enableMusicCover(optionItem.isSelected()),
+                mRemoteControlData.isMusicCoverEnabled()));
     }
 
     private void appendAddDeviceButton(AppDialogPresenter settingsPresenter) {

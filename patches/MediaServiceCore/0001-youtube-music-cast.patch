@@ -1,0 +1,512 @@
+diff --git a/mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/RemoteControlService.java b/mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/RemoteControlService.java
+index 66bee976..5052d67e 100644
+--- a/mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/RemoteControlService.java
++++ b/mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/RemoteControlService.java
+@@ -12,8 +12,14 @@ public interface RemoteControlService {
+ 
+     /**
+      * Pairs a sender that generated its own pairing code (DIAL launch) with this screen.
++     * @param theme the sender app from the launch request: "cl" - YouTube, "m" - YouTube Music
+      */
+-    boolean registerPairingCode(String pairingCode);
++    boolean registerPairingCode(String pairingCode, String theme);
++
++    /**
++     * @return true if the last connected sender is YouTube Music
++     */
++    boolean isMusicSender();
+ 
+     // RxJava interfaces
+     Observable<String> getPairingCodeObserve();
+diff --git a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/BindParams.java b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/BindParams.java
+index c4d1be24..29a197f3 100644
+--- a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/BindParams.java
++++ b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/BindParams.java
+@@ -10,9 +10,13 @@ public class BindParams {
+     public static final String APP = "lb-v4";
+     public static final String ACCESS_TYPE = "permanent";
+     public static final String QR = "1";
++    /**
++     * The server connects a sender only to a screen with the same theme. YouTube uses "cl", YouTube Music uses "m".
++     */
++    public static final String THEME_YOUTUBE = "cl";
++    public static final String THEME_MUSIC = "m";
+     private static final String BASE_BIND_URL = "https://www.youtube.com/api/lounge/bc/bind" +
+             "?device=LOUNGE_SCREEN" +
+-            "&theme=cl" +
+             "&capabilities=dsp%2Cmic%2Cdpa" +
+             "&enforce_screen_id_secret_validation=true" +
+             "&mdxVersion=2" +
+@@ -27,13 +31,15 @@ public class BindParams {
+     public static final String BIND_DATA_URL = BASE_BIND_URL + "&RID=" + BindParams.RID;
+     private static final String BIND_RPC_URL = BASE_BIND_URL + "&RID=rpc&CI=0";
+ 
+-    public static String createBindRpcUrl(String screenName,
++    public static String createBindRpcUrl(String theme,
++                                          String screenName,
+                                           String deviceId,
+                                           String loungeToken,
+                                           String screenIdSecret,
+                                           String sessionId,
+                                           String gSessionId) {
+         HttpUrl.Builder builder = HttpUrl.get(BIND_RPC_URL).newBuilder()
++                .addQueryParameter("theme", theme)
+                 .addQueryParameter("name", screenName)
+                 .addQueryParameter("id", deviceId)
+                 .addQueryParameter("loungeIdToken", loungeToken)
+diff --git a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/CommandManager.java b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/CommandManager.java
+index ea40540d..ab6584a2 100644
+--- a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/CommandManager.java
++++ b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/CommandManager.java
+@@ -15,7 +15,8 @@ import java.util.Map;
+ public interface CommandManager {
+     @FormUrlEncoded
+     @POST(BindParams.BIND_DATA_URL)
+-    Call<CommandList> getSessionData(@Query("name") String screenName,
++    Call<CommandList> getSessionData(@Query("theme") String theme,
++                                     @Query("name") String screenName,
+                                      @Query("id") String deviceId,
+                                      @Query("loungeIdToken") String loungeToken,
+                                      @Query("screenIdSecret") String screenIdSecret,
+@@ -23,7 +24,8 @@ public interface CommandManager {
+ 
+     @FormUrlEncoded
+     @POST(BindParams.BIND_DATA_URL)
+-    Call<Void> postCommand(@Query("name") String screenName,
++    Call<Void> postCommand(@Query("theme") String theme,
++                           @Query("name") String screenName,
+                            @Query("id") String deviceId,
+                            @Query("loungeIdToken") String loungeToken,
+                            @Query("screenIdSecret") String screenIdSecret,
+diff --git a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/LoungeService.java b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/LoungeService.java
+index a9147437..3dae0623 100644
+--- a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/LoungeService.java
++++ b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/LoungeService.java
+@@ -37,6 +37,8 @@ public class LoungeService {
+     private static final String TAG = LoungeService.class.getSimpleName();
+     private static final long TOKEN_ACTIVE_TIME_MS = 30 * 60 * 1_000;
+     private static LoungeService sInstance;
++    private static LoungeService sMusicInstance;
++    private final String mTheme;
+     private final BindManager mBindManager;
+     private final InfoManager mInfoManager;
+     private final CommandManager mCommandManager;
+@@ -53,21 +55,33 @@ public class LoungeService {
+     private String mPlaylistIndex;
+     private String mPlaylistId;
+ 
+-    private LoungeService() {
++    private LoungeService(String theme) {
++        mTheme = theme;
+         mBindManager = RetrofitHelper.create(BindManager.class);
+         mInfoManager = RetrofitHelper.create(InfoManager.class);
+         mCommandManager = RetrofitHelper.create(CommandManager.class);
+         mLineSkipAdapter = RetrofitHelper.adaptJsonPathSkip(CommandList.class);
+     }
+ 
+-    public static LoungeService instance() {
++    public static synchronized LoungeService instance() {
+         if (sInstance == null) {
+-            sInstance = new LoungeService();
++            sInstance = new LoungeService(BindParams.THEME_YOUTUBE);
+         }
+ 
+         return sInstance;
+     }
+ 
++    /**
++     * YouTube Music senders need a separate screen: two themes on the same screen disconnect each other.
++     */
++    public static synchronized LoungeService musicInstance() {
++        if (sMusicInstance == null) {
++            sMusicInstance = new LoungeService(BindParams.THEME_MUSIC);
++        }
++
++        return sMusicInstance;
++    }
++
+     public String getPairingCode() {
+         initConstants();
+ 
+@@ -156,11 +170,16 @@ public class LoungeService {
+             } catch (Exception e) {
+                 Log.e(TAG, e.getMessage());
+                 // Continue to listen whichever is happening.
++                try {
++                    Thread.sleep(3_000); // don't spin when offline
++                } catch (InterruptedException ie) {
++                    break;
++                }
+             }
+         }
+     }
+ 
+-    private void initConstants() {
++    private synchronized void initConstants() {
+         if (mScreenName == null) {
+             mScreenName = String.format(
+                     "%s (%s)",
+@@ -195,6 +214,7 @@ public class LoungeService {
+         Log.d(TAG, "SID: %s, gsessionid: %s", mSessionId, mGSessionId);
+ 
+         String url = BindParams.createBindRpcUrl(
++                mTheme,
+                 mScreenName,
+                 mDeviceId,
+                 mLoungeToken,
+@@ -322,7 +342,7 @@ public class LoungeService {
+     }
+ 
+     public void resetData() {
+-        MediaServiceData.instance().setScreenId(null);
++        storeScreenId(null);
+         MediaServiceData.instance().setDeviceId(null);
+         mScreenId = null;
+         mScreenIdSecret = null;
+@@ -350,7 +370,7 @@ public class LoungeService {
+ 
+     private void fetchTokenInfo() {
+         TokenInfo tokenInfo = null;
+-        ScreenIdV2 screenId = MediaServiceData.instance().getScreenId();
++        ScreenIdV2 screenId = isMusic() ? MediaServiceData.instance().getMusicScreenId() : MediaServiceData.instance().getScreenId();
+ 
+         if (screenId != null) {
+             mScreenId = screenId.getScreenId();
+@@ -363,7 +383,7 @@ public class LoungeService {
+             if (screenId != null) {
+                 mScreenId = screenId.getScreenId();
+                 mScreenIdSecret = screenId.getScreenIdSecret();
+-                MediaServiceData.instance().setScreenId(screenId);
++                storeScreenId(screenId);
+             }
+         }
+ 
+@@ -382,8 +402,20 @@ public class LoungeService {
+         }
+     }
+ 
++    private void storeScreenId(ScreenIdV2 screenId) {
++        if (isMusic()) {
++            MediaServiceData.instance().setMusicScreenId(screenId);
++        } else {
++            MediaServiceData.instance().setScreenId(screenId);
++        }
++    }
++
++    public boolean isMusic() {
++        return BindParams.THEME_MUSIC.equals(mTheme);
++    }
++
+     private CommandList getSessionBind() {
+-        Call<CommandList> bindDataWrapper = mCommandManager.getSessionData(mScreenName, mDeviceId, mLoungeToken, mScreenIdSecret, 0);
++        Call<CommandList> bindDataWrapper = mCommandManager.getSessionData(mTheme, mScreenName, mDeviceId, mLoungeToken, mScreenIdSecret, 0);
+ 
+         return RetrofitHelper.get(bindDataWrapper);
+     }
+@@ -406,7 +438,7 @@ public class LoungeService {
+         }
+ 
+         Call<Void> wrapper = mCommandManager.postCommand(
+-                mScreenName, mDeviceId, mLoungeToken, mScreenIdSecret, mSessionId, mGSessionId, packaged);
++                mTheme, mScreenName, mDeviceId, mLoungeToken, mScreenIdSecret, mSessionId, mGSessionId, packaged);
+         RetrofitHelper.get(wrapper);
+     }
+ 
+diff --git a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlService.java b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlService.java
+index 5d0ab75b..eb06c4fb 100644
+--- a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlService.java
++++ b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlService.java
+@@ -5,14 +5,21 @@ import androidx.annotation.NonNull;
+ import com.liskovsoft.mediaserviceinterfaces.RemoteControlService;
+ import com.liskovsoft.mediaserviceinterfaces.data.Command;
+ import com.liskovsoft.sharedutils.rx.RxHelper;
++import com.liskovsoft.youtubeapi.lounge.BindParams;
+ import com.liskovsoft.youtubeapi.lounge.LoungeService;
+ import com.liskovsoft.youtubeapi.service.data.YouTubeCommand;
+ import io.reactivex.Observable;
+ 
++import java.util.concurrent.Callable;
++import java.util.concurrent.TimeUnit;
++
+ class YouTubeRemoteControlService implements RemoteControlService {
+     private static final String TAG = YouTubeRemoteControlService.class.getSimpleName();
+     private static YouTubeRemoteControlService sInstance;
+-    private LoungeService mLoungeService;
++    /**
++     * The session of the last connected sender. Player state is reported there.
++     */
++    private volatile LoungeService mActiveService;
+ 
+     private YouTubeRemoteControlService() {
+     }
+@@ -27,12 +34,21 @@ class YouTubeRemoteControlService implements RemoteControlService {
+ 
+     @Override
+     public String getPairingCode() {
+-        return getLoungeService().getPairingCode();
++        return LoungeService.instance().getPairingCode();
++    }
++
++    @Override
++    public boolean registerPairingCode(String pairingCode, String theme) {
++        LoungeService service = BindParams.THEME_MUSIC.equals(theme) ? LoungeService.musicInstance() : LoungeService.instance();
++
++        return service.registerPairingCode(pairingCode);
+     }
+ 
+     @Override
+-    public boolean registerPairingCode(String pairingCode) {
+-        return getLoungeService().registerPairingCode(pairingCode);
++    public boolean isMusicSender() {
++        LoungeService service = mActiveService;
++
++        return service != null && service.isMusic();
+     }
+ 
+     @Override
+@@ -42,38 +58,71 @@ class YouTubeRemoteControlService implements RemoteControlService {
+ 
+     @Override
+     public Observable<Command> getCommandObserve() {
+-        return RxHelper.createLong(emitter -> {
+-            getLoungeService().startListening(
+-                    info -> emitter.onNext(YouTubeCommand.from(info))
+-            );
++        // Lazy service access (from a bg thread). Fixes NetworkOnMainThreadException inside proxy init (OkHttpCommons.java:395)
++        return Observable.merge(
++                createCommandObserve(LoungeService::instance),
++                createCommandObserve(LoungeService::musicInstance));
++    }
++
++    private Observable<Command> createCommandObserve(Callable<LoungeService> serviceProvider) {
++        return RxHelper.<Command>createLong(emitter -> {
++            LoungeService service = serviceProvider.call();
++
++            service.startListening(info -> {
++                Command command = YouTubeCommand.from(info);
++
++                if (acceptCommand(service, command)) {
++                    emitter.onNext(command);
++                }
++            });
+ 
+             emitter.onComplete();
+-        });
++        }).repeatWhen(completed -> completed.delay(3, TimeUnit.SECONDS)); // one dead session shouldn't wait for the other one
++    }
++
++    /**
++     * Only one sender controls the player. The late disconnect of the previous one shouldn't affect the current one.
++     */
++    boolean acceptCommand(LoungeService service, Command command) {
++        switch (command.getType()) {
++            case Command.TYPE_UNDEFINED:
++            case Command.TYPE_IDLE:
++                return true;
++            case Command.TYPE_DISCONNECTED:
++            case Command.TYPE_STOP:
++                return mActiveService == null || service == mActiveService;
++            default:
++                mActiveService = service;
++                return true;
++        }
+     }
+ 
+     @Override
+     public Observable<Void> postStartPlayingObserve(String videoId, long positionMs, long durationMs, int state) {
+-        return RxHelper.fromRunnable(() -> getLoungeService().postStartPlaying(videoId, positionMs, durationMs, state));
++        return RxHelper.fromRunnable(() -> getActiveService().postStartPlaying(videoId, positionMs, durationMs, state));
+     }
+ 
+     @Override
+     public Observable<Void> postStateChangeObserve(long positionMs, long durationMs, int state) {
+-        return RxHelper.fromRunnable(() -> getLoungeService().postStateChange(positionMs, durationMs, state));
++        return RxHelper.fromRunnable(() -> getActiveService().postStateChange(positionMs, durationMs, state));
+     }
+ 
+     @Override
+     public Observable<Void> postVolumeChangeObserve(int volume) {
+-        return RxHelper.fromRunnable(() -> getLoungeService().postVolumeChange(volume));
++        return RxHelper.fromRunnable(() -> getActiveService().postVolumeChange(volume));
+     }
+ 
+     @Override
+     public Observable<Void> postSubtitleChangeObserve(String vssId, String languageCodee) {
+-        return RxHelper.fromRunnable(() -> getLoungeService().postSubtitleChange(vssId, languageCodee));
++        return RxHelper.fromRunnable(() -> getActiveService().postSubtitleChange(vssId, languageCodee));
+     }
+ 
+     @Override
+     public Observable<Void> resetDataObserve() {
+-        return RxHelper.fromRunnable(getLoungeService()::resetData);
++        return RxHelper.fromRunnable(() -> {
++            LoungeService.instance().resetData();
++            LoungeService.musicInstance().resetData();
++        });
+     }
+ 
+     /**
+@@ -81,11 +130,9 @@ class YouTubeRemoteControlService implements RemoteControlService {
+      * Fixes NetworkOnMainThreadException that happened inside proxy init (OkHttpCommons.java:395)
+      */
+     @NonNull
+-    private LoungeService getLoungeService() {
+-        if (mLoungeService == null) {
+-            mLoungeService = LoungeService.instance();
+-        }
++    private LoungeService getActiveService() {
++        LoungeService service = mActiveService;
+ 
+-        return mLoungeService;
++        return service != null ? service : LoungeService.instance();
+     }
+ }
+diff --git a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/internal/MediaServiceData.java b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/internal/MediaServiceData.java
+index fe0dd917..d3dfa372 100644
+--- a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/internal/MediaServiceData.java
++++ b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/internal/MediaServiceData.java
+@@ -50,6 +50,7 @@ public class MediaServiceData {
+             | CONTENT_SHORTS_CHANNEL | CONTENT_SHORTS_NEWS;
+     private static MediaServiceData sInstance;
+     private ScreenIdV2 mScreenId;
++    private ScreenIdV2 mMusicScreenId;
+     private String mDeviceId;
+     private String mOldAppVersion;
+     private int mClientType;
+@@ -124,6 +125,15 @@ public class MediaServiceData {
+         persistData();
+     }
+ 
++    public ScreenIdV2 getMusicScreenId() {
++        return mMusicScreenId;
++    }
++
++    public void setMusicScreenId(ScreenIdV2 screenId) {
++        mMusicScreenId = screenId;
++        persistData();
++    }
++
+     /**
+      * Unique per app instance
+      */
+@@ -353,6 +363,7 @@ public class MediaServiceData {
+         mIsSabrLiveEnabled = Helpers.parseBoolean(split, 26);
+         mKeptAuthHeader = Helpers.parseStr(split, 27);
+         mKeptTvPoToken = Helpers.parseStr(split, 28);
++        mMusicScreenId = Helpers.parseItem(split, 29, ScreenIdV2::fromString);
+ 
+         boolean isAppUpdated = mOldAppVersion != null && !Helpers.equals(mOldAppVersion, appVersion);
+ 
+@@ -383,7 +394,7 @@ public class MediaServiceData {
+                         null, mEnabledFormats, null, null, mPoToken, mAppInfo,
+                         null, mClientData, mHiddenContent, mIsMoreSubtitlesUnlocked,
+                         null, mVisitorCookie, null, null, mFailedAppInfo, mIsLegacyUIEnabled,
+-                        mIsSabrLiveEnabled, mKeptAuthHeader, mKeptTvPoToken));
++                        mIsSabrLiveEnabled, mKeptAuthHeader, mKeptTvPoToken, mMusicScreenId));
+     }
+ 
+     private void persistCachedDataInt() {
+diff --git a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindManagerTest.java b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindManagerTest.java
+index 0ed5c590..54a7f8cf 100644
+--- a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindManagerTest.java
++++ b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindManagerTest.java
+@@ -119,6 +119,7 @@ public class BindManagerTest {
+         String gSessionId = firstBind.getParam(CommandItem.TYPE_G_SESSION_ID);
+ 
+         String url = BindParams.createBindRpcUrl(
++                BindParams.THEME_YOUTUBE,
+                 SCREEN_NAME,
+                 DEVICE_ID,
+                 tokenInfo.getLoungeToken(),
+@@ -154,7 +155,7 @@ public class BindManagerTest {
+     }
+ 
+     private CommandList getFirstBind(String loungeToken, String screenIdSecret) {
+-        Call<CommandList> bindDataWrapper = mCommandManager.getSessionData(SCREEN_NAME, DEVICE_ID, loungeToken, screenIdSecret, 0);
++        Call<CommandList> bindDataWrapper = mCommandManager.getSessionData(BindParams.THEME_YOUTUBE, SCREEN_NAME, DEVICE_ID, loungeToken, screenIdSecret, 0);
+ 
+         return RetrofitHelper.get(bindDataWrapper);
+     }
+diff --git a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindParamsTest.java b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindParamsTest.java
+index cb35d007..9df5e805 100644
+--- a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindParamsTest.java
++++ b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindParamsTest.java
+@@ -15,6 +15,7 @@ public class BindParamsTest {
+         String screenName = "Living Room & TV (SmartTube)";
+ 
+         String url = BindParams.createBindRpcUrl(
++                BindParams.THEME_MUSIC,
+                 screenName,
+                 "device-123",
+                 "lounge-token-abc",
+@@ -27,6 +28,7 @@ public class BindParamsTest {
+ 
+         HttpUrl parsed = HttpUrl.parse(url);
+         assertNotNull(parsed);
++        assertEquals("one theme only", java.util.Collections.singletonList("m"), parsed.queryParameterValues("theme"));
+         assertEquals(secret, parsed.queryParameter("screenIdSecret"));
+         assertEquals(screenName, parsed.queryParameter("name"));
+         assertEquals("device-123", parsed.queryParameter("id"));
+@@ -38,6 +40,7 @@ public class BindParamsTest {
+     @Test
+     public void createBindRpcUrlOmitsNullSecret() {
+         String url = BindParams.createBindRpcUrl(
++                BindParams.THEME_YOUTUBE,
+                 "AndroidTV (SmartTube)",
+                 "device-123",
+                 "lounge-token-abc",
+diff --git a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlServiceTest.java b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlServiceTest.java
+new file mode 100644
+index 00000000..1cad8ec3
+--- /dev/null
++++ b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlServiceTest.java
+@@ -0,0 +1,49 @@
++package com.liskovsoft.youtubeapi.service;
++
++import com.liskovsoft.mediaserviceinterfaces.data.Command;
++import com.liskovsoft.youtubeapi.lounge.LoungeService;
++import com.liskovsoft.youtubeapi.service.data.YouTubeCommand;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.util.ReflectionHelpers;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotSame;
++import static org.junit.Assert.assertTrue;
++
++@RunWith(RobolectricTestRunner.class)
++public class YouTubeRemoteControlServiceTest {
++    @Before
++    public void setUp() {
++        // fix issue: No password supplied for PKCS#12 KeyStore
++        // https://github.com/robolectric/robolectric/issues/5115
++        System.setProperty("javax.net.ssl.trustStoreType", "JKS");
++    }
++
++    @Test
++    public void lateDisconnectOfPreviousSenderIsIgnored() {
++        YouTubeRemoteControlService service = YouTubeRemoteControlService.instance();
++        LoungeService youTube = LoungeService.instance();
++        LoungeService music = LoungeService.musicInstance();
++        assertNotSame(youTube, music);
++
++        assertTrue(service.acceptCommand(youTube, command(Command.TYPE_CONNECTED)));
++        assertFalse(service.isMusicSender());
++        assertTrue(service.acceptCommand(music, command(Command.TYPE_CONNECTED)));
++        // Keep-alive of the other session doesn't make it active
++        assertTrue(service.acceptCommand(youTube, command(Command.TYPE_IDLE)));
++        assertTrue(service.isMusicSender());
++
++        assertFalse(service.acceptCommand(youTube, command(Command.TYPE_DISCONNECTED)));
++        assertTrue(service.acceptCommand(music, command(Command.TYPE_DISCONNECTED)));
++    }
++
++    private static Command command(int type) {
++        YouTubeCommand command = new YouTubeCommand();
++        ReflectionHelpers.setField(command, "mType", type);
++        return command;
++    }
++}

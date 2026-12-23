@@ -370,6 +370,11 @@ public class AutoFrameRateController extends BasePlayerController implements Aut
             return true;
         }
 
+        // No video track, nothing to sync with
+        if (getPlayer().getVideo().isMusicCast && getRemoteControlData().isMusicCoverEnabled()) {
+            return true;
+        }
+
         // NOTE: Avoid detecting shorts by Video.isShorts. Because this is working only in certain places (e.g. Shorts section).
         return isEmbedPlayer() || getPlayer().getDurationMs() <= SHORTS_DURATION_MIN_MS || isSkipShortsPrefs();
     }
