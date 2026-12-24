@@ -1,43 +1,51 @@
 diff --git a/mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/RemoteControlService.java b/mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/RemoteControlService.java
-index 66bee976..5052d67e 100644
+index 66bee976..b62fce6a 100644
 --- a/mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/RemoteControlService.java
 +++ b/mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/RemoteControlService.java
-@@ -12,8 +12,14 @@ public interface RemoteControlService {
+@@ -7,16 +7,27 @@ public interface RemoteControlService {
+     int STATE_PLAYING = 1;
+     int STATE_PAUSED = 2;
+     int STATE_IDLE = 3;
++    String THEME_YOUTUBE = "cl";
++    String THEME_MUSIC = "m";
+ 
+-    String getPairingCode();
++    /**
++     * @param theme the sender app that the code is for. The code of one app doesn't work in the other.
++     */
++    String getPairingCode(String theme);
  
      /**
       * Pairs a sender that generated its own pairing code (DIAL launch) with this screen.
-+     * @param theme the sender app from the launch request: "cl" - YouTube, "m" - YouTube Music
-      */
--    boolean registerPairingCode(String pairingCode);
++     * @param theme the sender app from the launch request
++     */
 +    boolean registerPairingCode(String pairingCode, String theme);
 +
 +    /**
 +     * @return true if the last connected sender is YouTube Music
-+     */
+      */
+-    boolean registerPairingCode(String pairingCode);
 +    boolean isMusicSender();
  
      // RxJava interfaces
-     Observable<String> getPairingCodeObserve();
+-    Observable<String> getPairingCodeObserve();
++    Observable<String> getPairingCodeObserve(String theme);
+     Observable<Command> getCommandObserve();
+     Observable<Void> postStartPlayingObserve(String videoId, long positionMs, long durationMs, int state);
+     Observable<Void> postStateChangeObserve(long positionMs, long durationMs, int state);
 diff --git a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/BindParams.java b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/BindParams.java
-index c4d1be24..29a197f3 100644
+index c4d1be24..8edc8ced 100644
 --- a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/BindParams.java
 +++ b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/BindParams.java
-@@ -10,9 +10,13 @@ public class BindParams {
-     public static final String APP = "lb-v4";
-     public static final String ACCESS_TYPE = "permanent";
+@@ -12,7 +12,6 @@ public class BindParams {
      public static final String QR = "1";
-+    /**
-+     * The server connects a sender only to a screen with the same theme. YouTube uses "cl", YouTube Music uses "m".
-+     */
-+    public static final String THEME_YOUTUBE = "cl";
-+    public static final String THEME_MUSIC = "m";
      private static final String BASE_BIND_URL = "https://www.youtube.com/api/lounge/bc/bind" +
              "?device=LOUNGE_SCREEN" +
 -            "&theme=cl" +
              "&capabilities=dsp%2Cmic%2Cdpa" +
              "&enforce_screen_id_secret_validation=true" +
              "&mdxVersion=2" +
-@@ -27,13 +31,15 @@ public class BindParams {
+@@ -27,13 +26,15 @@ public class BindParams {
      public static final String BIND_DATA_URL = BASE_BIND_URL + "&RID=" + BindParams.RID;
      private static final String BIND_RPC_URL = BASE_BIND_URL + "&RID=rpc&CI=0";
  
@@ -79,7 +87,7 @@ index ea40540d..ab6584a2 100644
                             @Query("loungeIdToken") String loungeToken,
                             @Query("screenIdSecret") String screenIdSecret,
 diff --git a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/LoungeService.java b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/LoungeService.java
-index a9147437..3dae0623 100644
+index a9147437..dedfe8b0 100644
 --- a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/LoungeService.java
 +++ b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/lounge/LoungeService.java
 @@ -37,6 +37,8 @@ public class LoungeService {
@@ -108,7 +116,7 @@ index a9147437..3dae0623 100644
 +    public static synchronized LoungeService instance() {
          if (sInstance == null) {
 -            sInstance = new LoungeService();
-+            sInstance = new LoungeService(BindParams.THEME_YOUTUBE);
++            sInstance = new LoungeService(RemoteControlService.THEME_YOUTUBE);
          }
  
          return sInstance;
@@ -119,7 +127,7 @@ index a9147437..3dae0623 100644
 +     */
 +    public static synchronized LoungeService musicInstance() {
 +        if (sMusicInstance == null) {
-+            sMusicInstance = new LoungeService(BindParams.THEME_MUSIC);
++            sMusicInstance = new LoungeService(RemoteControlService.THEME_MUSIC);
 +        }
 +
 +        return sMusicInstance;
@@ -194,7 +202,7 @@ index a9147437..3dae0623 100644
 +    }
 +
 +    public boolean isMusic() {
-+        return BindParams.THEME_MUSIC.equals(mTheme);
++        return RemoteControlService.THEME_MUSIC.equals(mTheme);
 +    }
 +
      private CommandList getSessionBind() {
@@ -213,15 +221,10 @@ index a9147437..3dae0623 100644
      }
  
 diff --git a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlService.java b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlService.java
-index 5d0ab75b..eb06c4fb 100644
+index 5d0ab75b..bd51e61b 100644
 --- a/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlService.java
 +++ b/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeRemoteControlService.java
-@@ -5,14 +5,21 @@ import androidx.annotation.NonNull;
- import com.liskovsoft.mediaserviceinterfaces.RemoteControlService;
- import com.liskovsoft.mediaserviceinterfaces.data.Command;
- import com.liskovsoft.sharedutils.rx.RxHelper;
-+import com.liskovsoft.youtubeapi.lounge.BindParams;
- import com.liskovsoft.youtubeapi.lounge.LoungeService;
+@@ -9,10 +9,16 @@ import com.liskovsoft.youtubeapi.lounge.LoungeService;
  import com.liskovsoft.youtubeapi.service.data.YouTubeCommand;
  import io.reactivex.Observable;
  
@@ -239,19 +242,26 @@ index 5d0ab75b..eb06c4fb 100644
  
      private YouTubeRemoteControlService() {
      }
-@@ -27,12 +34,21 @@ class YouTubeRemoteControlService implements RemoteControlService {
+@@ -26,54 +32,101 @@ class YouTubeRemoteControlService implements RemoteControlService {
+     }
  
      @Override
-     public String getPairingCode() {
+-    public String getPairingCode() {
 -        return getLoungeService().getPairingCode();
-+        return LoungeService.instance().getPairingCode();
++    public String getPairingCode(String theme) {
++        return getService(theme).getPairingCode();
 +    }
 +
 +    @Override
 +    public boolean registerPairingCode(String pairingCode, String theme) {
-+        LoungeService service = BindParams.THEME_MUSIC.equals(theme) ? LoungeService.musicInstance() : LoungeService.instance();
++        return getService(theme).registerPairingCode(pairingCode);
++    }
 +
-+        return service.registerPairingCode(pairingCode);
++    /**
++     * The server connects a sender only to a screen with the same theme
++     */
++    private static LoungeService getService(String theme) {
++        return THEME_MUSIC.equals(theme) ? LoungeService.musicInstance() : LoungeService.instance();
      }
  
      @Override
@@ -264,7 +274,11 @@ index 5d0ab75b..eb06c4fb 100644
      }
  
      @Override
-@@ -42,38 +58,71 @@ class YouTubeRemoteControlService implements RemoteControlService {
+-    public Observable<String> getPairingCodeObserve() {
+-        return RxHelper.fromCallable(this::getPairingCode);
++    public Observable<String> getPairingCodeObserve(String theme) {
++        return RxHelper.fromCallable(() -> getPairingCode(theme));
+     }
  
      @Override
      public Observable<Command> getCommandObserve() {
@@ -346,7 +360,7 @@ index 5d0ab75b..eb06c4fb 100644
      }
  
      /**
-@@ -81,11 +130,9 @@ class YouTubeRemoteControlService implements RemoteControlService {
+@@ -81,11 +134,9 @@ class YouTubeRemoteControlService implements RemoteControlService {
       * Fixes NetworkOnMainThreadException that happened inside proxy init (OkHttpCommons.java:395)
       */
      @NonNull
@@ -407,39 +421,53 @@ index fe0dd917..d3dfa372 100644
  
      private void persistCachedDataInt() {
 diff --git a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindManagerTest.java b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindManagerTest.java
-index 0ed5c590..54a7f8cf 100644
+index 0ed5c590..2e2ee200 100644
 --- a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindManagerTest.java
 +++ b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindManagerTest.java
-@@ -119,6 +119,7 @@ public class BindManagerTest {
+@@ -1,5 +1,6 @@
+ package com.liskovsoft.youtubeapi.lounge;
+ 
++import com.liskovsoft.mediaserviceinterfaces.RemoteControlService;
+ import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
+ import com.liskovsoft.googlecommon.common.helpers.DefaultHeaders;
+ import com.liskovsoft.googlecommon.common.converters.jsonpath.typeadapter.JsonPathTypeAdapter;
+@@ -119,6 +120,7 @@ public class BindManagerTest {
          String gSessionId = firstBind.getParam(CommandItem.TYPE_G_SESSION_ID);
  
          String url = BindParams.createBindRpcUrl(
-+                BindParams.THEME_YOUTUBE,
++                RemoteControlService.THEME_YOUTUBE,
                  SCREEN_NAME,
                  DEVICE_ID,
                  tokenInfo.getLoungeToken(),
-@@ -154,7 +155,7 @@ public class BindManagerTest {
+@@ -154,7 +156,7 @@ public class BindManagerTest {
      }
  
      private CommandList getFirstBind(String loungeToken, String screenIdSecret) {
 -        Call<CommandList> bindDataWrapper = mCommandManager.getSessionData(SCREEN_NAME, DEVICE_ID, loungeToken, screenIdSecret, 0);
-+        Call<CommandList> bindDataWrapper = mCommandManager.getSessionData(BindParams.THEME_YOUTUBE, SCREEN_NAME, DEVICE_ID, loungeToken, screenIdSecret, 0);
++        Call<CommandList> bindDataWrapper = mCommandManager.getSessionData(RemoteControlService.THEME_YOUTUBE, SCREEN_NAME, DEVICE_ID, loungeToken, screenIdSecret, 0);
  
          return RetrofitHelper.get(bindDataWrapper);
      }
 diff --git a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindParamsTest.java b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindParamsTest.java
-index cb35d007..9df5e805 100644
+index cb35d007..a7b2abf1 100644
 --- a/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindParamsTest.java
 +++ b/youtubeapi/src/test/java/com/liskovsoft/youtubeapi/lounge/BindParamsTest.java
-@@ -15,6 +15,7 @@ public class BindParamsTest {
+@@ -1,5 +1,6 @@
+ package com.liskovsoft.youtubeapi.lounge;
+ 
++import com.liskovsoft.mediaserviceinterfaces.RemoteControlService;
+ import okhttp3.HttpUrl;
+ import org.junit.Test;
+ 
+@@ -15,6 +16,7 @@ public class BindParamsTest {
          String screenName = "Living Room & TV (SmartTube)";
  
          String url = BindParams.createBindRpcUrl(
-+                BindParams.THEME_MUSIC,
++                RemoteControlService.THEME_MUSIC,
                  screenName,
                  "device-123",
                  "lounge-token-abc",
-@@ -27,6 +28,7 @@ public class BindParamsTest {
+@@ -27,6 +29,7 @@ public class BindParamsTest {
  
          HttpUrl parsed = HttpUrl.parse(url);
          assertNotNull(parsed);
@@ -447,11 +475,11 @@ index cb35d007..9df5e805 100644
          assertEquals(secret, parsed.queryParameter("screenIdSecret"));
          assertEquals(screenName, parsed.queryParameter("name"));
          assertEquals("device-123", parsed.queryParameter("id"));
-@@ -38,6 +40,7 @@ public class BindParamsTest {
+@@ -38,6 +41,7 @@ public class BindParamsTest {
      @Test
      public void createBindRpcUrlOmitsNullSecret() {
          String url = BindParams.createBindRpcUrl(
-+                BindParams.THEME_YOUTUBE,
++                RemoteControlService.THEME_YOUTUBE,
                  "AndroidTV (SmartTube)",
                  "device-123",
                  "lounge-token-abc",
