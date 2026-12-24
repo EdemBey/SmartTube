@@ -745,6 +745,15 @@ public class VideoStateController extends BasePlayerController {
         return state != null ? state.speed : 1.0f;
     }
 
+    public boolean isMusicCoverShown() {
+        return mIsVideoDisabled;
+    }
+
+    public void enableMusicCover(boolean enable) {
+        getRemoteControlData().enableMusicCover(enable);
+        restoreVideoFormat();
+    }
+
     private void updateMusicCover() {
         updateMusicCover(getPlayer() != null && getPlayer().getPlayWhenReady());
     }
