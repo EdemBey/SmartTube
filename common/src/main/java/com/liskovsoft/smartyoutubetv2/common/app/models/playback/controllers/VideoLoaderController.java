@@ -121,18 +121,8 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     @Override
-    public void onViewPaused() {
-        markIdle();
-    }
-
-    @Override
     public void onPause() {
         markIdle();
-    }
-
-    @Override
-    public void onViewResumed() {
-        reloadIfStale();
     }
 
     @Override
@@ -397,6 +387,7 @@ public class VideoLoaderController extends BasePlayerController {
         Log.d(TAG, "Stream urls are expired. Reloading the video...");
         mFormatInfoLoadedMs = 0;
         mIdleStartMs = 0;
+        YouTubeServiceManager.instance().invalidateFormatCache(); // otherwise the same expired response comes back
         reloadVideo(0);
 
         return true;
